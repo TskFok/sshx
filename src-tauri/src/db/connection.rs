@@ -749,15 +749,18 @@ mod tests {
 
     #[test]
     fn test_list_summaries_uses_one_select_for_thousand_rows() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SELECT_COUNT: AtomicUsize = AtomicUsize::new(0);
         static DECRYPT_COUNT: AtomicUsize = AtomicUsize::new(0);
-        fn count_sql(sql: &str) {
-            if sql.trim_start().starts_with("SELECT") {
-                SELECT_COUNT.fetch_add(1, Ordering::SeqCst);
-            }
-            if sql.contains("sshx_decrypt") {
-                DECRYPT_COUNT.fetch_add(1, Ordering::SeqCst);
+        fn count_sql(event: TraceEvent<'_>) {
+            if let TraceEvent::Stmt(_, sql) = event {
+                if sql.trim_start().starts_with("SELECT") {
+                    SELECT_COUNT.fetch_add(1, Ordering::SeqCst);
+                }
+                if sql.contains("sshx_decrypt") {
+                    DECRYPT_COUNT.fetch_add(1, Ordering::SeqCst);
+                }
             }
         }
 
@@ -774,9 +777,11 @@ mod tests {
         tx.commit().unwrap();
         SELECT_COUNT.store(0, Ordering::SeqCst);
         DECRYPT_COUNT.store(0, Ordering::SeqCst);
-        conn.trace(Some(count_sql));
+        conn.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count_sql))
+            .unwrap();
         let summaries = list_summaries(&conn).unwrap();
-        conn.trace(None);
+        conn.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
         assert_eq!(summaries.len(), 1000);
         assert_eq!(SELECT_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(DECRYPT_COUNT.load(Ordering::SeqCst), 0);
